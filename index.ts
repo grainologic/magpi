@@ -390,10 +390,14 @@ export default function (pi: ExtensionAPI) {
       "Whenever you are fetching a page to answer a specific question, pass topic with a few words describing what you need, taken from the question itself. Without it the preview is the top of the page, which on documentation is the table of contents. The user never has to supply keywords for this.",
       "Use magpi_fetch with mode 'full' for repo clones, package downloads, or full arXiv paper text from an /abs/ URL. arXiv /html/ and /pdf/ URLs return paper text in light mode too.",
     ],
-    parameters: Type.Object({
-      url: Type.Optional(Type.String({ description: "URL to fetch (scheme optional; HTTPS assumed). Provide url or urls." })),
+    // url or urls is required: an all-optional schema made models omit the url
+    // whenever they passed topic/refresh, then retry the identical failing call
+    // (observed up to 22x in pi session traces). anyOf expresses the requirement.
+    parameters: Type.Union([
+      Type.Object({
+      url: Type.String({ description: "Required: the URL to fetch (scheme optional; HTTPS assumed)." }),
       urls: Type.Optional(
-        Type.Array(Type.String(), { description: "URLs to fetch in parallel. The first 5 distinct targets across url and urls are used." }),
+        Type.Array(Type.String(), { description: "More URLs to fetch in parallel. The first 5 distinct targets across url and urls are used." }),
       ),
       mode: Type.Optional(
         StringEnum(["light", "full"] as const, {
@@ -408,10 +412,31 @@ export default function (pi: ExtensionAPI) {
       ),
       refresh: Type.Optional(Type.Boolean({ description: "Bypass the cache and refetch" })),
     }),
+      Type.Object({
+      url: Type.Optional(Type.String({ description: "A URL to fetch (scheme optional; HTTPS assumed)." })),
+      urls: Type.Array(Type.String(), { description: "Required: URLs to fetch in parallel. The first 5 distinct targets across url and urls are used." }),
+      mode: Type.Optional(
+        StringEnum(["light", "full"] as const, {
+          description: "light (default): extracted text or metadata; arXiv /abs/ returns an abstract, /html/ and /pdf/ return paper text. full: clone repositories, extract packages, or fetch the PDF for arXiv /abs/.",
+        }),
+      ),
+      topic: Type.Optional(
+        Type.String({
+          description:
+            "For a single target, use a few terms from the user's question (e.g. 'task cancellation') to select matching sections. Returns the document start if nothing matches. Ignored for multiple targets.",
+        }),
+      ),
+      refresh: Type.Optional(Type.Boolean({ description: "Bypass the cache and refetch" })),
+    }),
+    ]),
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       // Dedupe before slicing: a repeated url should not spend one of the five.
       const targets = [...new Set([...(params.url ? [params.url] : []), ...(params.urls ?? [])])].slice(0, 5);
-      if (targets.length === 0) throw new Error("Provide url or urls");
+      if (targets.length === 0)
+        throw new Error(
+          `Provide url or urls: this call had none (arguments given: ${Object.keys(params).join(", ") || "none"}). ` +
+            "Include the url in this same call's arguments.",
+        );
       const mode: FetchMode = params.mode ?? "light";
 
       if (targets.length > 1) {
